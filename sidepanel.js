@@ -52,6 +52,10 @@ const convos = new Map();
 // Saved conversation open in each tab, by tab id. Loaded together with convos.
 const savedIds = new Map();
 
+// Last failed save in each tab, by tab id. Kept so it still shows if you were
+// on another tab when it failed. A save that works removes it.
+const saveErrors = new Map();
+
 // Replies still streaming, by tab id: { controller, userText, notices, reply, bubble, cleared }.
 // Each tab can stream its own reply; switching tabs doesn't stop it.
 const streams = new Map();
@@ -82,17 +86,20 @@ async function saveHistory(tabId, convo) {
     const messages = [...convo];
     await chrome.storage.session.set({ [historyKey(tabId)]: messages });
     if (savedId) await updateSaved(savedId, { messages, updatedAt: Date.now() });
+    saveErrors.delete(tabId);
 }
 
 function clearHistory(tabId) {
     convos.delete(tabId);
     savedIds.delete(tabId); // the saved copy itself is kept
+    saveErrors.delete(tabId);
     return chrome.storage.session.remove([historyKey(tabId), linkKey(tabId)]);
 }
 
 function renderHistory() {
     els.messages.replaceChildren(els.emptyTpl.content.cloneNode(true));
     for (const m of history) addMessage(m.role, m.content);
+    if (saveErrors.has(currentTabId)) addMessage("notice", saveErrors.get(currentTabId));
 
     // A reply may still be streaming for this tab: show it and keep it updating here.
     const stream = streams.get(currentTabId);
@@ -193,6 +200,11 @@ const savedList = createSavedList(els.savedList, {
     open: openSaved,
 });
 
+function showSaveError(tabId, message) {
+    saveErrors.set(tabId, message); // renderHistory() shows it when you're back on the tab
+    if (tabId === currentTabId) addMessage("notice", message);
+}
+
 function updateSaveState() {
     const saved = savedIds.has(currentTabId);
     const label = saved ? "Saved. New messages are saved automatically." : "Save chat";
@@ -217,19 +229,24 @@ async function saveCurrentChat() {
     try {
         const tab = await chrome.tabs.get(tabId);
         await locked(async () => {
+            // Link first: if that fails, no copy is left behind for a retry to duplicate.
+            // Skip it if the chat was cleared or the tab closed while saving.
+            if (savedIds.get(tabId) === id) await chrome.storage.session.set({ [linkKey(tabId)]: id });
             await createSaved({
                 id,
                 title: tab.title || tab.url || "Untitled",
                 url: tab.url || "",
                 messages: [...convo],
             });
-            // Skip if the chat was cleared or the tab closed while saving.
-            if (savedIds.get(tabId) === id) await chrome.storage.session.set({ [linkKey(tabId)]: id });
         });
+        saveErrors.delete(tabId);
     } catch (err) {
-        if (savedIds.get(tabId) === id) savedIds.delete(tabId);
+        if (savedIds.get(tabId) === id) {
+            savedIds.delete(tabId);
+            chrome.storage.session.remove(linkKey(tabId)).catch(() => {});
+        }
         updateSaveState();
-        if (tabId === currentTabId) addMessage("notice", `Couldn't save this chat (${err.message}).`);
+        showSaveError(tabId, `Couldn't save this chat (${err.message}).`);
     }
 }
 
@@ -267,6 +284,7 @@ async function loadSaved(id, tabId) {
     history = saved.messages;
     convos.set(tabId, history);
     savedIds.set(tabId, id);
+    saveErrors.delete(tabId);
     renderHistory();
     await chrome.storage.session.set({ [historyKey(tabId)]: history, [linkKey(tabId)]: id });
 }
@@ -632,7 +650,7 @@ async function send() {
         try {
             await saveHistory(tabId, saved);
         } catch (err) {
-            if (tabId === currentTabId) addMessage("notice", `Couldn't save the latest messages (${err.message}).`);
+            showSaveError(tabId, `Couldn't save the latest messages (${err.message}).`);
         }
     }
 }
