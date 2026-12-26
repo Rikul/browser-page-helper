@@ -2,7 +2,7 @@
 import { getActiveTab, getPageContext } from './helpers.js';
 import { renderMarkdown } from './markdown.js';
 import {
-    SAVED_PREFIX, LINK_PREFIX, linkKey,
+    SAVED_PREFIX, LINK_PREFIX, linkKey, locked,
     getSaved, createSaved, updateSaved, findTabWithSaved, createSavedList,
 } from './saved.js';
 
@@ -216,14 +216,16 @@ async function saveCurrentChat() {
     updateSaveState();
     try {
         const tab = await chrome.tabs.get(tabId);
-        await createSaved({
-            id,
-            title: tab.title || tab.url || "Untitled",
-            url: tab.url || "",
-            messages: [...convo],
+        await locked(async () => {
+            await createSaved({
+                id,
+                title: tab.title || tab.url || "Untitled",
+                url: tab.url || "",
+                messages: [...convo],
+            });
+            // Skip if the chat was cleared or the tab closed while saving.
+            if (savedIds.get(tabId) === id) await chrome.storage.session.set({ [linkKey(tabId)]: id });
         });
-        // Skip if the chat was cleared or the tab closed while saving.
-        if (savedIds.get(tabId) === id) await chrome.storage.session.set({ [linkKey(tabId)]: id });
     } catch (err) {
         if (savedIds.get(tabId) === id) savedIds.delete(tabId);
         updateSaveState();
@@ -236,17 +238,24 @@ async function openSaved(id) {
     if (tabId == null) return;
 
     // One tab at a time: two tabs adding to the same saved copy would
-    // overwrite each other's messages.
-    const openIn = await findTabWithSaved(id);
+    // overwrite each other's messages. The lock covers the check and the link,
+    // so two windows can't both open it.
+    const openIn = await locked(async () => {
+        const tab = await findTabWithSaved(id);
+        if (!tab) await loadSaved(id, tabId);
+        return tab;
+    });
     if (openIn) {
         showSaved(false);
         if (openIn.id !== tabId) {
             await chrome.tabs.update(openIn.id, { active: true });
             await chrome.windows.update(openIn.windowId, { focused: true });
         }
-        return;
     }
+}
 
+// Puts a saved conversation in the tab. Call inside locked().
+async function loadSaved(id, tabId) {
     const saved = await getSaved(id);
     if (!saved || tabId !== currentTabId) return savedList.refresh();
     showSaved(false);

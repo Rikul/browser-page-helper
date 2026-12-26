@@ -12,7 +12,8 @@ const linkKey = (tabId) => LINK_PREFIX + tabId;
 // ---------- Storage ----------
 
 // Updates read a record and write it back, so they take turns. The lock is
-// shared by the panels of all windows.
+// shared by the panels of all windows. Don't nest it: the inner call would
+// wait forever.
 const locked = (fn) => navigator.locks.request("saved-conversations", fn);
 
 async function getSaved(id) {
@@ -28,10 +29,11 @@ async function listSaved() {
         .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+// Call inside locked(), together with linking it to its tab.
 function createSaved({ id, title, url, messages }) {
     const now = Date.now();
     const saved = { id, title, url, createdAt: now, updatedAt: now, messages };
-    return locked(() => chrome.storage.local.set({ [savedKey(id)]: saved }));
+    return chrome.storage.local.set({ [savedKey(id)]: saved });
 }
 
 // Does nothing if the conversation was deleted, so an update can't bring it back.
@@ -202,6 +204,7 @@ export {
     PREFIX as SAVED_PREFIX,
     LINK_PREFIX,
     linkKey,
+    locked,
     getSaved,
     createSaved,
     updateSaved,
