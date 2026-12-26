@@ -137,8 +137,7 @@ button.icon[aria-expanded="true"] {
   color: var(--ink);
 }
 
-/* Disabled once saved, but shown as a state rather than as unavailable. */
-#save-btn.saved { opacity: 1; color: var(--pen); }
+#save-btn.saved { color: var(--pen); cursor: default; }
 #save-btn.saved svg { fill: currentColor; }
 
 button.primary {

@@ -114,16 +114,19 @@ function metaLine(saved) {
 
 // Draws the list into `container`.
 // - currentId(): id of the conversation open in the current tab
-// - beforeOpen(): resolves to a question to confirm first, or "" to open right away
+// - beforeOpen(id): resolves to { refusal } if it can't be opened now, { question }
+//   to confirm first, or {} to open right away
 // - open(id): opens it in the current tab
 function createSavedList(container, { currentId, beforeOpen, open }) {
     let latest = 0;
+    let closeConfirm = null; // puts back the row that's asking something
 
     async function refresh() {
         const turn = ++latest;
         const all = await listSaved();
-        // Skip if a newer refresh started, or a name is being edited (that ends in a refresh).
-        if (turn !== latest || container.querySelector("input")) return;
+        // Skip if a newer refresh started, or a row is being renamed or is asking
+        // something (both end in a refresh).
+        if (turn !== latest || closeConfirm || container.querySelector("input")) return;
         container.replaceChildren(...all.map(row));
         if (!all.length) {
             container.append(el("li", {
@@ -141,8 +144,9 @@ function createSavedList(container, { currentId, beforeOpen, open }) {
             textContent: saved.title,
             title: saved.title,
             onclick: async () => {
-                const question = await beforeOpen(saved.id);
-                if (question) confirmIn(li, question, "Replace", () => open(saved.id));
+                const { refusal, question } = await beforeOpen(saved.id);
+                if (refusal) confirmIn(li, refusal);
+                else if (question) confirmIn(li, question, "Replace", () => open(saved.id));
                 else open(saved.id);
             },
         });
@@ -159,17 +163,41 @@ function createSavedList(container, { currentId, beforeOpen, open }) {
         return li;
     }
 
-    // Asks inside the row, in place of its content.
-    function confirmIn(li, question, action, onConfirm) {
-        const cancel = el("button", { type: "button", className: "ghost", textContent: "Cancel", onclick: refresh });
-        li.replaceChildren(
-            el("div", { className: "saved-confirm" },
-                el("p", { textContent: question }),
-                el("div", { className: "row" },
-                    el("button", { type: "button", className: "primary", textContent: action, onclick: onConfirm }),
-                    cancel)),
-        );
+    // Asks inside the row, in place of its content. With no action, it only informs.
+    function confirmIn(li, text, action, onConfirm) {
+        cancelConfirm(); // one at a time
+        const content = [...li.childNodes];
+        closeConfirm = () => li.replaceChildren(...content);
+
+        const buttons = el("div", { className: "row" });
+        if (action) {
+            buttons.append(el("button", {
+                type: "button",
+                className: "primary",
+                textContent: action,
+                onclick: () => {
+                    cancelConfirm();
+                    onConfirm();
+                },
+            }));
+        }
+        const cancel = el("button", {
+            type: "button",
+            className: "ghost",
+            textContent: action ? "Cancel" : "OK",
+            onclick: () => {
+                cancelConfirm();
+                refresh();
+            },
+        });
+        buttons.append(cancel);
+        li.replaceChildren(el("div", { className: "saved-confirm" }, el("p", { textContent: text }), buttons));
         cancel.focus();
+    }
+
+    function cancelConfirm() {
+        closeConfirm?.();
+        closeConfirm = null;
     }
 
     function rename(title, saved) {
@@ -197,7 +225,7 @@ function createSavedList(container, { currentId, beforeOpen, open }) {
         input.select();
     }
 
-    return { refresh };
+    return { refresh, cancelConfirm };
 }
 
 export {

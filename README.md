@@ -60,6 +60,7 @@ The list icon shows your saved chats, newest first. You can open, rename or dele
 - A saved chat can be open in one tab at a time. Opening it again takes you to that tab.
 - **Clear chat** clears the tab but keeps the saved copy.
 - The 100-message limit applies to saved chats too, so the oldest messages of a longer chat are dropped.
+- Chrome gives the extension 10 MB for saved chats. If it fills up, the panel says so, and you can delete some chats to make room.
 
 ## Replies
 

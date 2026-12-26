@@ -86,20 +86,20 @@ async function saveHistory(tabId, convo) {
     const messages = [...convo];
     await chrome.storage.session.set({ [historyKey(tabId)]: messages });
     if (savedId) await updateSaved(savedId, { messages, updatedAt: Date.now() });
-    saveErrors.delete(tabId);
+    setSaveError(tabId, null);
 }
 
 function clearHistory(tabId) {
     convos.delete(tabId);
     savedIds.delete(tabId); // the saved copy itself is kept
-    saveErrors.delete(tabId);
+    setSaveError(tabId, null);
     return chrome.storage.session.remove([historyKey(tabId), linkKey(tabId)]);
 }
 
 function renderHistory() {
     els.messages.replaceChildren(els.emptyTpl.content.cloneNode(true));
     for (const m of history) addMessage(m.role, m.content);
-    if (saveErrors.has(currentTabId)) addMessage("notice", saveErrors.get(currentTabId));
+    renderSaveError();
 
     // A reply may still be streaming for this tab: show it and keep it updating here.
     const stream = streams.get(currentTabId);
@@ -145,6 +145,7 @@ async function syncToActiveTab() {
     const loaded = await loadHistory(tab.id);
     if (currentTabId !== tab.id) return; // user switched again while loading
     history = loaded;
+    savedList.cancelConfirm(); // its question was about the previous tab
     renderHistory();
 }
 
@@ -188,27 +189,47 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // The first save is manual. After that, saveHistory() updates the saved copy
 // whenever a reply finishes.
 
+const REPLY_IN_PROGRESS = "Wait for the reply to finish, or stop it, before opening a saved chat.";
+
 const savedList = createSavedList(els.savedList, {
     currentId: () => savedIds.get(currentTabId),
     beforeOpen: async (id) => {
-        if (currentTabId == null || await findTabWithSaved(id)) return ""; // nothing gets replaced
+        if (currentTabId == null || await findTabWithSaved(id)) return {}; // nothing gets replaced
+        if (streams.has(currentTabId)) return { refusal: REPLY_IN_PROGRESS };
         const convo = await loadHistory(currentTabId);
         return convo.length && !savedIds.has(currentTabId)
-            ? "Replace the chat in this tab? It isn't saved."
-            : "";
+            ? { question: "Replace the chat in this tab? It isn't saved." }
+            : {};
     },
     open: openSaved,
 });
 
-function showSaveError(tabId, message) {
-    saveErrors.set(tabId, message); // renderHistory() shows it when you're back on the tab
-    if (tabId === currentTabId) addMessage("notice", message);
+// Record a failed save, or pass null once a save works.
+function setSaveError(tabId, message) {
+    if (message) saveErrors.set(tabId, message);
+    else saveErrors.delete(tabId);
+    if (tabId === currentTabId) renderSaveError();
+}
+
+// Show the current tab's failed save, if any, in a single notice.
+function renderSaveError() {
+    els.messages.querySelector(".save-error")?.remove();
+    const message = saveErrors.get(currentTabId);
+    if (message) addMessage("notice", message, "save-error");
+}
+
+function saveErrorText(what, err) {
+    const hint = /quota/i.test(err.message) ? " Storage is full: delete some saved chats to make room." : "";
+    return `Couldn't save ${what} (${err.message}).${hint}`;
 }
 
 function updateSaveState() {
     const saved = savedIds.has(currentTabId);
     const label = saved ? "Saved. New messages are saved automatically." : "Save chat";
-    els.saveBtn.disabled = saved || currentTabId == null || !history.length;
+    // Once saved, a click does nothing, but the button stays focusable so
+    // keyboard and screen reader users can reach its label.
+    els.saveBtn.disabled = !saved && (currentTabId == null || !history.length);
+    els.saveBtn.setAttribute("aria-disabled", String(els.saveBtn.disabled || saved));
     els.saveBtn.classList.toggle("saved", saved);
     els.saveBtn.title = label;
     els.saveBtn.setAttribute("aria-label", label);
@@ -230,7 +251,8 @@ async function saveCurrentChat() {
         const tab = await chrome.tabs.get(tabId);
         await locked(async () => {
             // Link first: if that fails, no copy is left behind for a retry to duplicate.
-            // Skip it if the chat was cleared or the tab closed while saving.
+            // If the chat was cleared or the tab closed meanwhile, the copy is
+            // still saved, as asked, but not linked.
             if (savedIds.get(tabId) === id) await chrome.storage.session.set({ [linkKey(tabId)]: id });
             await createSaved({
                 id,
@@ -239,14 +261,14 @@ async function saveCurrentChat() {
                 messages: [...convo],
             });
         });
-        saveErrors.delete(tabId);
+        setSaveError(tabId, null);
     } catch (err) {
         if (savedIds.get(tabId) === id) {
             savedIds.delete(tabId);
             chrome.storage.session.remove(linkKey(tabId)).catch(() => {});
         }
         updateSaveState();
-        showSaveError(tabId, `Couldn't save this chat (${err.message}).`);
+        setSaveError(tabId, saveErrorText("this chat", err));
     }
 }
 
@@ -277,30 +299,38 @@ async function loadSaved(id, tabId) {
     if (!saved || tabId !== currentTabId) return savedList.refresh();
     showSaved(false);
     if (streams.has(tabId)) {
-        // The reply would be added to the conversation being opened.
-        addMessage("notice", "Wait for the reply to finish, or stop it, before opening a saved chat.");
+        // The reply would be added to the conversation being opened. beforeOpen
+        // checks this too; this catches a reply that started since.
+        addMessage("notice", REPLY_IN_PROGRESS);
         return;
     }
     history = saved.messages;
     convos.set(tabId, history);
     savedIds.set(tabId, id);
-    saveErrors.delete(tabId);
+    setSaveError(tabId, null);
     renderHistory();
     await chrome.storage.session.set({ [historyKey(tabId)]: history, [linkKey(tabId)]: id });
 }
 
 function showSaved(show) {
     if (show) showSettings(false);
+    savedList.cancelConfirm();
     els.savedPanel.hidden = !show;
     els.savedBtn.setAttribute("aria-expanded", String(show));
-    if (show) savedList.refresh();
+    if (show) {
+        savedList.refresh();
+        els.savedClose.focus();
+    }
 }
 
 els.saveBtn.addEventListener("click", saveCurrentChat);
 els.savedBtn.addEventListener("click", () => showSaved(els.savedPanel.hidden));
 els.savedClose.addEventListener("click", () => showSaved(false));
-els.savedPanel.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") showSaved(false);
+// On the document, because redrawing the list can drop focus from the drawer.
+document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.isComposing || els.savedPanel.hidden) return;
+    showSaved(false);
+    els.savedBtn.focus();
 });
 
 // Another window's panel, or an automatic save, changed the list.
@@ -650,7 +680,7 @@ async function send() {
         try {
             await saveHistory(tabId, saved);
         } catch (err) {
-            showSaveError(tabId, `Couldn't save the latest messages (${err.message}).`);
+            setSaveError(tabId, saveErrorText("the latest messages", err));
         }
     }
 }
