@@ -1,6 +1,10 @@
 // Side panel: chat UI + page context + OpenAI-compatible streaming request.
 import { getActiveTab, getPageContext } from './helpers.js';
 import { renderMarkdown } from './markdown.js';
+import {
+    SAVED_PREFIX, LINK_PREFIX, linkKey,
+    getSaved, createSaved, updateSaved, findTabWithSaved, createSavedList,
+} from './saved.js';
 
 const DEFAULTS = {
     baseUrl: "https://openrouter.ai/api/v1",
@@ -14,6 +18,11 @@ const els = {
     pageTitle: $("page-title"),
     pageHost: $("page-host"),
     settingsBtn: $("settings-btn"),
+    saveBtn: $("save-btn"),
+    savedBtn: $("saved-btn"),
+    savedPanel: $("saved"),
+    savedList: $("saved-list"),
+    savedClose: $("saved-close"),
     clearBtn: $("clear-btn"),
     settings: $("settings"),
     baseUrl: $("base-url"),
@@ -40,6 +49,9 @@ let currentTabId = null;
 // finishes after you switch away and back is added to the chat you're seeing.
 const convos = new Map();
 
+// Saved conversation open in each tab, by tab id. Loaded together with convos.
+const savedIds = new Map();
+
 // Replies still streaming, by tab id: { controller, userText, notices, reply, bubble, cleared }.
 // Each tab can stream its own reply; switching tabs doesn't stop it.
 const streams = new Map();
@@ -53,21 +65,29 @@ const historyKey = (tabId) => `history_${tabId}`;
 async function loadHistory(tabId) {
     if (convos.has(tabId)) return convos.get(tabId);
     const key = historyKey(tabId);
-    const stored = await chrome.storage.session.get(key);
+    const stored = await chrome.storage.session.get([key, linkKey(tabId)]);
     // Another call may have filled the cache while this one waited.
-    if (!convos.has(tabId)) convos.set(tabId, stored[key] || []);
+    if (!convos.has(tabId)) {
+        convos.set(tabId, stored[key] || []);
+        if (stored[linkKey(tabId)]) savedIds.set(tabId, stored[linkKey(tabId)]);
+    }
     return convos.get(tabId);
 }
 
-function saveHistory(tabId, convo) {
+async function saveHistory(tabId, convo) {
     // Keep only the latest MAX_HISTORY messages (trims in place, so the live chat shrinks too).
     convo.splice(0, Math.max(0, convo.length - MAX_HISTORY));
-    return chrome.storage.session.set({ [historyKey(tabId)]: convo });
+    // Read before any await: the tab may open another conversation meanwhile.
+    const savedId = savedIds.get(tabId);
+    const messages = [...convo];
+    await chrome.storage.session.set({ [historyKey(tabId)]: messages });
+    if (savedId) await updateSaved(savedId, { messages, updatedAt: Date.now() });
 }
 
 function clearHistory(tabId) {
     convos.delete(tabId);
-    return chrome.storage.session.remove(historyKey(tabId));
+    savedIds.delete(tabId); // the saved copy itself is kept
+    return chrome.storage.session.remove([historyKey(tabId), linkKey(tabId)]);
 }
 
 function renderHistory() {
@@ -82,6 +102,7 @@ function renderHistory() {
         stream.bubble = addMessage("assistant", stream.reply, "pending");
     }
     setBusy(Boolean(stream));
+    updateSaveState();
 }
 
 function stopStream(tabId, { discard = false } = {}) {
@@ -126,6 +147,14 @@ async function syncToActiveTab() {
 chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "session") return;
     for (const [key, { newValue }] of Object.entries(changes)) {
+        if (!key.startsWith(LINK_PREFIX)) continue;
+        const tabId = Number(key.slice(LINK_PREFIX.length));
+        if (!convos.has(tabId)) continue; // read when the tab's history is loaded
+        if (newValue) savedIds.set(tabId, newValue);
+        else savedIds.delete(tabId);
+        if (tabId === currentTabId) updateSaveState();
+    }
+    for (const [key, { newValue }] of Object.entries(changes)) {
         if (!key.startsWith("history_")) continue;
         const tabId = Number(key.slice("history_".length));
         // Another panel cleared this tab's chat: don't save a reply this panel
@@ -148,6 +177,111 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     clearHistory(tabId);
 });
 
+// ---------- Saved conversations ----------
+// The first save is manual. After that, saveHistory() updates the saved copy
+// whenever a reply finishes.
+
+const savedList = createSavedList(els.savedList, {
+    currentId: () => savedIds.get(currentTabId),
+    beforeOpen: async (id) => {
+        if (currentTabId == null || await findTabWithSaved(id)) return ""; // nothing gets replaced
+        const convo = await loadHistory(currentTabId);
+        return convo.length && !savedIds.has(currentTabId)
+            ? "Replace the chat in this tab? It isn't saved."
+            : "";
+    },
+    open: openSaved,
+});
+
+function updateSaveState() {
+    const saved = savedIds.has(currentTabId);
+    const label = saved ? "Saved. New messages are saved automatically." : "Save chat";
+    els.saveBtn.disabled = saved || currentTabId == null || !history.length;
+    els.saveBtn.classList.toggle("saved", saved);
+    els.saveBtn.title = label;
+    els.saveBtn.setAttribute("aria-label", label);
+    if (!els.savedPanel.hidden) savedList.refresh();
+}
+
+async function saveCurrentChat() {
+    const tabId = currentTabId;
+    if (tabId == null) return;
+    const convo = await loadHistory(tabId);
+    if (!convo.length || savedIds.has(tabId)) return;
+
+    // Link the tab first, so a second click or a reply that finishes now
+    // goes to this same saved copy.
+    const id = crypto.randomUUID();
+    savedIds.set(tabId, id);
+    updateSaveState();
+    try {
+        const tab = await chrome.tabs.get(tabId);
+        await createSaved({
+            id,
+            title: tab.title || tab.url || "Untitled",
+            url: tab.url || "",
+            messages: [...convo],
+        });
+        // Skip if the chat was cleared or the tab closed while saving.
+        if (savedIds.get(tabId) === id) await chrome.storage.session.set({ [linkKey(tabId)]: id });
+    } catch (err) {
+        if (savedIds.get(tabId) === id) savedIds.delete(tabId);
+        updateSaveState();
+        if (tabId === currentTabId) addMessage("notice", `Couldn't save this chat (${err.message}).`);
+    }
+}
+
+async function openSaved(id) {
+    const tabId = currentTabId;
+    if (tabId == null) return;
+
+    // One tab at a time: two tabs adding to the same saved copy would
+    // overwrite each other's messages.
+    const openIn = await findTabWithSaved(id);
+    if (openIn) {
+        showSaved(false);
+        if (openIn.id !== tabId) {
+            await chrome.tabs.update(openIn.id, { active: true });
+            await chrome.windows.update(openIn.windowId, { focused: true });
+        }
+        return;
+    }
+
+    const saved = await getSaved(id);
+    if (!saved || tabId !== currentTabId) return savedList.refresh();
+    showSaved(false);
+    if (streams.has(tabId)) {
+        // The reply would be added to the conversation being opened.
+        addMessage("notice", "Wait for the reply to finish, or stop it, before opening a saved chat.");
+        return;
+    }
+    history = saved.messages;
+    convos.set(tabId, history);
+    savedIds.set(tabId, id);
+    renderHistory();
+    await chrome.storage.session.set({ [historyKey(tabId)]: history, [linkKey(tabId)]: id });
+}
+
+function showSaved(show) {
+    if (show) showSettings(false);
+    els.savedPanel.hidden = !show;
+    els.savedBtn.setAttribute("aria-expanded", String(show));
+    if (show) savedList.refresh();
+}
+
+els.saveBtn.addEventListener("click", saveCurrentChat);
+els.savedBtn.addEventListener("click", () => showSaved(els.savedPanel.hidden));
+els.savedClose.addEventListener("click", () => showSaved(false));
+els.savedPanel.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") showSaved(false);
+});
+
+// Another window's panel, or an automatic save, changed the list.
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || els.savedPanel.hidden) return;
+    if (Object.keys(changes).some((key) => key.startsWith(SAVED_PREFIX))) savedList.refresh();
+});
+
 // ---------- Settings ----------
 
 async function loadSettings() {
@@ -160,6 +294,7 @@ async function loadSettings() {
 }
 
 function showSettings(show) {
+    if (show) showSaved(false);
     els.settings.hidden = !show;
     els.settingsBtn.setAttribute("aria-expanded", String(show));
     if (show) els.baseUrl.focus();
@@ -483,7 +618,14 @@ async function send() {
             els.input.focus();
         }
     }
-    if (tabId != null && saved) saveHistory(tabId, saved);
+    if (tabId != null && saved) {
+        if (tabId === currentTabId) updateSaveState();
+        try {
+            await saveHistory(tabId, saved);
+        } catch (err) {
+            if (tabId === currentTabId) addMessage("notice", `Couldn't save the latest messages (${err.message}).`);
+        }
+    }
 }
 
 // Request errors that can mean "this model can't take this input" (an image),
