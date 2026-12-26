@@ -12,6 +12,12 @@
       <div class="page-title" id="page-title">No page</div>
       <div class="page-host" id="page-host"></div>
     </div>
+    <button id="save-btn" class="icon" title="Save chat" aria-label="Save chat" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>
+    </button>
+    <button id="saved-btn" class="icon" title="Saved chats" aria-label="Saved chats" aria-expanded="false" aria-controls="saved">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
+    </button>
     <button id="clear-btn" class="icon" title="Clear chat" aria-label="Clear chat">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
     </button>
@@ -40,6 +46,14 @@
       <span id="settings-status" role="status"></span>
     </div>
   </form>
+
+  <section id="saved" aria-labelledby="saved-heading" hidden>
+    <div class="saved-head">
+      <h2 id="saved-heading">Saved chats</h2>
+      <button type="button" id="saved-close" class="ghost">Close</button>
+    </div>
+    <ul id="saved-list"></ul>
+  </section>
 
   <main id="messages" aria-live="polite"></main>
 

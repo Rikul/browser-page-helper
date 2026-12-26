@@ -137,6 +137,9 @@ button.icon[aria-expanded="true"] {
   color: var(--ink);
 }
 
+#save-btn.saved { color: var(--pen); cursor: default; }
+#save-btn.saved svg { fill: currentColor; }
+
 button.primary {
   padding: 6px 14px;
   border-radius: 6px;
@@ -214,6 +217,95 @@ button.ghost:hover { color: var(--ink); background: var(--rule); }
   margin-left: auto;
   font-size: var(--t-xs);
   color: var(--graphite);
+}
+
+/* ---------- Saved chats (drawer under the header) ---------- */
+
+#saved {
+  display: flex;
+  flex-direction: column;
+  max-height: 60vh;
+  background: var(--sunk);
+  border-bottom: 1px solid var(--rule);
+}
+
+#saved[hidden] { display: none; }
+
+.saved-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 8px 6px 16px;
+}
+
+.saved-head h2 {
+  margin: 0;
+  font: 600 var(--t-md)/1.3 var(--serif);
+}
+
+#saved-list {
+  margin: 0;
+  padding: 0 8px 10px 16px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.saved-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 0;
+  border-top: 1px solid var(--rule);
+}
+
+.saved-row button.icon:hover { background: var(--rule); }
+
+.saved-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.saved-title {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  font-weight: 500;
+}
+
+.saved-title:hover,
+.saved-row[aria-current] .saved-title { color: var(--pen); }
+
+.saved-meta, .saved-none {
+  font-size: var(--t-xs);
+  color: var(--graphite);
+}
+
+.saved-meta { overflow-wrap: anywhere; }
+.saved-meta a { color: inherit; }
+
+.saved-rename {
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid var(--pen);
+  border-radius: 6px;
+  outline: none;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.saved-confirm {
+  flex: 1;
+  min-width: 0;
+}
+
+.saved-confirm p {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
 }
 
 /* ---------- Conversation ---------- */

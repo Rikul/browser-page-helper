@@ -43,11 +43,24 @@ Select text on a page, right-click it and choose **Ask Page Helper about this**.
 
 Each tab has its own conversation. When you switch tabs, the panel shows that tab's chat, and the earlier messages are sent to the model as context.
 
-- History lasts for the browser session. It's deleted when you close the tab or restart the browser.
+- History lasts for the browser session. It's deleted when you close the tab or restart the browser, unless you [save the chat](#saved-chats).
 - Each tab keeps only its latest 100 messages (`MAX_HISTORY` in `sidepanel.js`).
 - History is text only. Page content and screenshots are sent with each message but aren't saved.
 - **Clear chat** (the circular-arrow icon) deletes the current tab's history.
 - A reply keeps streaming if you switch tabs. Switch back to see it finish. Each tab can have its own reply in progress.
+
+## Saved chats
+
+Click the bookmark icon to save the current tab's chat on this device. It's named after the page. From then on, new messages in that chat are saved automatically when each reply finishes.
+
+The list icon shows your saved chats, newest first. You can open, rename or delete them, or follow the link to the page a chat was saved from.
+
+- Saved chats are kept when you close the tab or restart the browser, until you delete them.
+- Opening one puts it in the current tab, and the panel asks first if that would replace an unsaved chat. New questions use the page that's open now, not the one it was saved from.
+- A saved chat can be open in one tab at a time. Opening it again takes you to that tab.
+- **Clear chat** clears the tab but keeps the saved copy.
+- The 100-message limit applies to saved chats too, so the oldest messages of a longer chat are dropped.
+- Chrome gives the extension 10 MB for saved chats. If it fills up, the panel says so, and you can delete some chats to make room.
 
 ## Replies
 
@@ -61,11 +74,12 @@ Replies are shown as Markdown: headings, lists, code blocks, tables, links, bold
 | `background.js` | Service worker. Makes the toolbar icon open the side panel, and adds the right-click menu item. |
 | `sidepanel.html` / `.css` | The chat UI. |
 | `sidepanel.js` | Settings, per-tab chat history (`chrome.storage.session`), and the streaming request. |
+| `saved.js` | Saved chats: storage (`chrome.storage.local`) and the list. |
 | `helpers.js` | Active tab lookup and page extraction (`chrome.scripting`). |
 | `markdown.js` | Renders replies as Markdown. Builds DOM nodes directly (no `innerHTML`), so replies can't inject HTML. |
 
 ## Privacy
 
 - The page content (and screenshot, if enabled) is sent to the endpoint you configure, and nowhere else.
-- The API key is stored in `chrome.storage.local` on this device. Chat history is stored in `chrome.storage.session`, which lives in memory and is cleared when the browser closes.
+- The API key is stored in `chrome.storage.local` on this device. Chat history is stored in `chrome.storage.session`, which lives in memory and is cleared when the browser closes. Chats you save are stored unencrypted in `chrome.storage.local` until you delete them.
 - The extension asks for access to all sites (`<all_urls>`) so it can read whichever tab is active and call any API URL.
